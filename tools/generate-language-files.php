@@ -9,6 +9,7 @@ $files = [
 	'ProcessIchiban.module.php',
 	'InputfieldIchiban.module.php',
 	'src/Ai/SquadBridge.php',
+	'src/Cascade.php',
 ];
 
 $outputDir = $moduleRoot . '/languages/processwire';

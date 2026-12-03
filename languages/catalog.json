@@ -6271,5 +6271,14 @@
         "context": "",
         "plural": "",
         "line": 223
+    },
+    {
+        "file": "site/modules/Ichiban/src/Cascade.php",
+        "textdomain": "site--modules--ichiban--src--cascade-php",
+        "hash": "600ca5d5c594323cb3b0f5231e4228cb",
+        "text": "{title}. {tagline} on {site_name}.",
+        "context": "",
+        "plural": "",
+        "line": 182
     }
 ]

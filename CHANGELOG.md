@@ -4,7 +4,7 @@ All notable changes to Ichiban will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [Unreleased]
+## [0.5.0-alpha] - 2026-12-03
 
 - Group Ichiban navigation into two levels and show the active section's tabs.
 
@@ -24,6 +24,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- Make the built-in SEO description fallback translatable when it includes the
+  site name. Page and template overrides and `Ichiban::resolvedSeoValue` keep
+  their existing precedence.
 - Run CLI commands after site lifecycle hooks have loaded.
 
 ### Added

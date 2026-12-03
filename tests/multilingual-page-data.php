@@ -2,6 +2,9 @@
 
 namespace ProcessWire {
 	function wire(string $name): mixed { return null; }
+	function __(string $text, string $textdomain): string {
+		return $GLOBALS['testTranslations'][$textdomain][$text] ?? $text;
+	}
 	class Page {
 		public object $template;
 		public int $id = 1;
@@ -19,14 +22,15 @@ namespace {
 
 	final class TestIchiban {
 		public array $settings = [];
+		public string $resolvedSuffix = '';
 		public function resolveSourceValue($page, string $group, string $key, string $expression): string {
 			if (str_starts_with($expression, 'field:')) return (string)$page->get(substr($expression, 6));
 			return str_starts_with($expression, 'custom:') ? substr($expression, 7) : $expression;
 		}
-		public function resolvedSeoValue($page, string $group, string $key, string $value): string { return $value; }
+		public function resolvedSeoValue($page, string $group, string $key, string $value): string { return $value . $this->resolvedSuffix; }
 		public function get(string $key): mixed { return $this->settings[$key] ?? null; }
 		public function getSeoFieldName(): string { return 'seo'; }
-		public function siteSetting(string $key, mixed $fallback = ''): mixed { return $fallback; }
+		public function siteSetting(string $key, mixed $fallback = ''): mixed { return $this->settings['website_settings'][$key] ?? $fallback; }
 		public function pageHttpUrl($page): string { return $page->httpUrl(); }
 	}
 
@@ -79,6 +83,17 @@ namespace {
 	IchibanLocalizedPageData::write($data, 'canonical_url', 'https://example.test/fr/', $frenchId, $defaultId);
 	$frenchDirect = new IchibanCascade($ichiban, $page, $data, $frenchId, $defaultId);
 	$assert($frenchDirect->resolve('meta', 'canonical') === 'https://example.test/fr/', 'Localized direct overrides must resolve in the selected language.');
+
+	$fallbackPage = new \ProcessWire\Page(['title' => 'Catalogus']);
+	$fallback = new IchibanCascade($ichiban, $fallbackPage, [], $defaultId, $defaultId);
+	$assert($fallback->resolve('meta', 'description') === 'Catalogus.', 'A fallback without brand settings must retain the title-only result.');
+	$ichiban->settings['website_settings'] = ['brand_name' => 'Example Shop', 'tagline' => 'Ontdek de collectie'];
+	$assert($fallback->resolve('meta', 'description') === 'Catalogus. Ontdek de collectie on Example Shop.', 'An untranslated fallback must retain its English output.');
+	$GLOBALS['testTranslations'][realpath(__DIR__ . '/../src/Cascade.php')]['{title}. {tagline} on {site_name}.'] = '{title} bij {site_name}. {tagline}.';
+	$assert($fallback->resolve('meta', 'description') === 'Catalogus bij Example Shop. Ontdek de collectie.', 'Translations must be able to reorder fallback placeholders.');
+	$ichiban->resolvedSuffix = ' [hook]';
+	$assert($fallback->resolve('meta', 'description') === 'Catalogus bij Example Shop. Ontdek de collectie. [hook]', 'The final SEO hook must still receive the translated fallback.');
+	$assert($default->resolve('meta', 'description') === 'Localized summary [hook]', 'An explicit description source must bypass the translated fallback.');
 
 	echo "Multilingual page data tests passed ({$assertions} assertions).\n";
 }

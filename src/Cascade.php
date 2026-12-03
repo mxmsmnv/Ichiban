@@ -177,7 +177,14 @@ class IchibanCascade {
 			$title = trim((string)$this->page->get('title'));
 			$siteName = trim((string)$this->ichiban->siteSetting('brand_name', ''));
 			$tagline = trim((string)$this->ichiban->siteSetting('tagline', ''));
-			$value = trim($title . '. ' . $tagline . ($siteName !== '' ? ' on ' . $siteName . '.' : ''));
+			// Keep the whole sentence translatable so languages can reorder its parts.
+			$value = $siteName !== ''
+				? strtr(\ProcessWire\__('{title}. {tagline} on {site_name}.', __FILE__), [
+					'{title}' => $title,
+					'{tagline}' => $tagline,
+					'{site_name}' => $siteName,
+				])
+				: $title . '. ' . $tagline;
 		}
 
 		return $this->truncate($value, 160);

@@ -695,3 +695,4 @@ AI is not configured. Configure an active provider key in Squad settings.,AI is 
 Squad request failed.,Teamverzoek mislukt.,,site/modules/Ichiban/src/Ai/SquadBridge.php,93dbb45445859021f6bc6a214ecbe31f
 Squad returned an empty message body. Finish reason: %s. Output tokens: %d.,Squad heeft een lege berichttekst geretourneerd. Eindreden: %s. Uitvoertokens: %d.,,site/modules/Ichiban/src/Ai/SquadBridge.php,0e3e3a2ea10205414f3218d9ca935dcc
 Squad returned an empty message body with no finish reason. Output tokens: %d.,Squad retourneerde een lege berichttekst zonder eindreden. Uitvoertokens: %d.,,site/modules/Ichiban/src/Ai/SquadBridge.php,adbf62b4ea6e1b9ba28ca5701aba3bf0
+{title}. {tagline} on {site_name}.,{title} bij {site_name}. {tagline},,site/modules/Ichiban/src/Cascade.php,600ca5d5c594323cb3b0f5231e4228cb
