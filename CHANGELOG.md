@@ -4,6 +4,24 @@ All notable changes to Ichiban will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.5.1-alpha] - 2026-12-10
+
+### Fixed
+
+- Build sitemaps in durable, short admin batches instead of one long web
+  request. Resume by page ID, recover interrupted journal writes, and prevent
+  concurrent batches with an operating-system lock. Prepare XML separately,
+  replace complete files atomically and publish the index last.
+- Keep changes made during generation marked for another refresh. Missing
+  maps and LazyCron advance a bounded batch instead of rebuilding the entire
+  site inside a public request.
+
+### Added
+
+- Sitemap progress and resume in the admin; shared resumable CLI generation.
+- `--ichiban-sitemap-maintain` for server cron: finish pending work, refresh
+  changed/due data, and skip current or disabled maps.
+
 ## [0.5.0-alpha] - 2026-12-03
 
 - Group Ichiban navigation into two levels and show the active section's tabs.

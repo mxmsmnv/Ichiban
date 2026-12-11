@@ -239,6 +239,29 @@ Use **Rebuild Index** after migrations, imports, template assignment changes, di
 
 Ichiban can generate and serve XML sitemap files from the configured sitemap directory, usually `/sitemaps/sitemap.xml`.
 
+Generate Now opens a resumable progress screen. Collection uses page-ID
+cursors and short batches (75 pages, with a two-second processing budget).
+Closing the screen pauses browser-driven work; Generate Now resumes it.
+Existing public XML stays available while entries are collected. Complete XML
+files are staged, atomically replaced and the index is published last.
+Interrupted batches replay from the last saved journal offset, and concurrent
+workers cannot process the same batch. Changes during generation remain dirty
+for a subsequent run. A single slow page or extremely large final XML output
+can still require the CLI; the budget does not interrupt an individual hook.
+
+For unattended maintenance independent of website traffic, schedule this command
+from the ProcessWire root using server cron, for example every five minutes:
+
+```bash
+php -d memory_limit=512M -d max_execution_time=0 index.php --ichiban-sitemap-maintain --ichiban-format=json
+```
+
+It respects sitemap enable/auto-regeneration settings, skips current data, and
+completes the same durable generation when changed, due or unfinished. Status
+includes the job ID, processed/total counts and last error. Completion/failure
+events go to the Ichiban log. LazyCron advances one short batch each minute
+when traffic triggers it; server cron is preferred for predictable completion.
+
 Supported sitemap features:
 
 - template-specific files

@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . "/Generation.php";
+
 /**
  * IchibanSitemap — integrated XML sitemap generator for Ichiban.
  *
@@ -7,6 +9,8 @@
  * settings in Ichiban's module config and uses Ichiban page-level SEO data.
  */
 class IchibanSitemap {
+
+	use IchibanSitemapGeneration;
 
 	public const MAX_URLS_PER_FILE = 50000;
 	public const SITEMAP_NS = 'http://www.sitemaps.org/schemas/sitemap/0.9';
@@ -75,8 +79,8 @@ class IchibanSitemap {
 			return;
 		}
 
-		$this->_cronMethod = $this->cronMethodForInterval((int)($this->setting('regenerate_interval') ?: 86400));
-		$this->ichiban->addHook('LazyCron::' . $this->_cronMethod, $this, 'hookCronRegenerate');
+		$this->_cronMethod = 'everyMinute';
+		$this->ichiban->addHook('LazyCron::everyMinute', $this, 'hookCronRegenerate');
 	}
 
 	public function hookServeSitemap(\ProcessWire\HookEvent $event): void {
@@ -99,7 +103,16 @@ class IchibanSitemap {
 		$filename = basename($url) === 'sitemap-index.xml' ? 'sitemap.xml' : basename($url);
 		$file = $this->getSitemapFilePath($filename);
 		if (!$file || !file_exists($file)) {
-			$this->generate();
+			$index = $this->getSitemapFilePath('sitemap.xml');
+			$known = $filename === 'sitemap.xml' || (is_file($index)
+				&& str_contains((string)file_get_contents($index), '/' . $filename . '</loc>'));
+			if (!$known) {
+				http_response_code(404);
+				echo 'Sitemap file not found.';
+				exit;
+			}
+			$job = $this->startGeneration();
+			if (!isset($job['error'])) $this->runGenerationBatch($job['id']);
 			$file = $this->getSitemapFilePath($filename);
 		}
 		if ($file && file_exists($file)) {
@@ -110,7 +123,10 @@ class IchibanSitemap {
 			exit;
 		}
 
-		$event->return = $this->wire('pages')->get(404)->render();
+		header('Retry-After: 60');
+		http_response_code(503);
+		echo 'Sitemap generation is in progress. Please retry shortly.';
+		exit;
 	}
 
 	public function hookCronRegenerate(\ProcessWire\HookEvent $event): void {
@@ -119,113 +135,86 @@ class IchibanSitemap {
 		$elapsed = $lastGen ? time() - (int)$lastGen : null;
 		$this->wire('log')->save('ichiban', sprintf(
 			'Sitemap LazyCron::%s fired. last=%s interval=%ds elapsed=%s',
-			$this->_cronMethod ?: $this->cronMethodForInterval($interval),
+			$this->_cronMethod ?: 'everyMinute',
 			$lastGen ? date('Y-m-d H:i:s', (int)$lastGen) : 'never',
 			$interval,
 			$elapsed !== null ? $elapsed . 's' : 'n/a'
 		));
-		if (!$lastGen || $elapsed >= $interval) {
-			$this->generate();
+		if (!$lastGen || $elapsed >= $interval || $this->wire('cache')->get('Ichiban_sitemap_needs_regen')
+			|| (($this->getGeneration()['status'] ?? '') === 'running')) {
+			$job = $this->startGeneration();
+			if (!isset($job['error'])) $this->runGenerationBatch($job['id']);
 		}
 	}
 
 	public function hookPageChanged(\ProcessWire\HookEvent $event): void {
-		$this->wire('cache')->save('Ichiban_sitemap_needs_regen', true, \ProcessWire\WireCache::expireNever);
+		$this->wire('cache')->save('Ichiban_sitemap_needs_regen', (string)microtime(true), \ProcessWire\WireCache::expireNever);
 	}
 
 	public function generate(bool $force = false): array {
-		$t = microtime(true);
-		if (!$force && $this->isLocked()) return ['error' => 'Generation already in progress.'];
-		$this->lock();
-		try {
-			$dir = $this->ensureSitemapDir();
-			$urls = $this->collectUrls();
-			$files = $this->writeFiles($dir, $urls);
-			$this->wire('cache')->save('Ichiban_sitemap_last_generated', time(), \ProcessWire\WireCache::expireNever);
-			$this->wire('cache')->save('Ichiban_sitemap_needs_regen', false, \ProcessWire\WireCache::expireNever);
-			$elapsed = round(microtime(true) - $t, 3);
-			$this->wire('log')->save('ichiban', "Sitemap generated: " . count($files) . " files, " . count($urls) . " URLs in {$elapsed}s");
-			return ['files' => count($files), 'urls' => count($urls), 'time' => $elapsed];
-		} finally {
-			$this->unlock();
-		}
+		return $this->generateJobToCompletion();
 	}
 
-	protected function collectUrls(): array {
-		$urls = [];
+	protected function collectionSelector(): string {
 		$s = $this->loadSettings();
-		$includeTemplates = array_filter(array_map('trim', explode(',', (string)$s['include_templates'])));
-		$excludeTemplates = array_filter(array_map('trim', explode(',', (string)$s['exclude_templates'])));
-
+		$include = array_filter(array_map('trim', explode(',', (string)$s['include_templates'])));
 		$selector = 'id>0, check_access=0';
 		if (!$s['include_hidden']) $selector .= ', status!=hidden';
 		if (!$s['include_unpublished']) $selector .= ', status<unpublished';
-		if ($includeTemplates) $selector .= ', template=' . implode('|', $includeTemplates);
+		if ($include) $selector .= ', template=' . implode('|', $include);
+		return $selector;
+	}
 
-		$start = 0;
-		$pageSize = 500;
-		while (true) {
-			$chunk = $this->wire('pages')->find("$selector, start=$start, limit=$pageSize");
-			if (!$chunk->count()) break;
-			foreach ($chunk as $page) {
-				if (!empty($excludeTemplates) && in_array($page->template->name, $excludeTemplates, true)) continue;
-				if ($page->template->flags & \ProcessWire\Template::flagSystem) continue;
-				if ($page->rootParent->id === $this->wire('config')->adminRootPageID) continue;
-				if ($s['respect_noindex'] && $this->pageHasNoindex($page)) continue;
-				if (!$this->pageIncludedInSitemap($page)) continue;
-				if (!$this->ichiban->isSitemapPageEligible($page)) continue;
+	protected function collectUrls(int $afterId = 0, int $limit = 75): array {
+		$urls = [];
+		$s = $this->loadSettings();
+		$excludeTemplates = array_filter(array_map('trim', explode(',', (string)$s['exclude_templates'])));
+		$selector = $this->collectionSelector();
+		$chunk = $this->wire('pages')->find("$selector, id>$afterId, sort=id, limit=$limit");
+		foreach ($chunk as $page) {
+			if ($this->batchProcessed > 0 && microtime(true) - $this->batchStarted >= 2.0) break;
+			$this->batchCursor = (int)$page->id;
+			$this->batchProcessed++;
+			if (!empty($excludeTemplates) && in_array($page->template->name, $excludeTemplates, true)) continue;
+			if ($page->template->flags & \ProcessWire\Template::flagSystem) continue;
+			if ($page->rootParent->id === $this->wire('config')->adminRootPageID) continue;
+			if ($s['respect_noindex'] && $this->pageHasNoindex($page)) continue;
+			if (!$this->pageIncludedInSitemap($page)) continue;
+			if (!$this->ichiban->isSitemapPageEligible($page)) continue;
 
-				$pageUrl = method_exists($this->ichiban, 'pageHttpUrl') ? $this->ichiban->pageHttpUrl($page, null, false) : $page->httpUrl();
-				if (!$pageUrl) continue;
-				if ($this->matchesExcludePattern($pageUrl, (string)$s['exclude_url_patterns'])) continue;
+			$pageUrl = method_exists($this->ichiban, 'pageHttpUrl') ? $this->ichiban->pageHttpUrl($page, null, false) : $page->httpUrl();
+			if (!$pageUrl) continue;
+			if ($this->matchesExcludePattern($pageUrl, (string)$s['exclude_url_patterns'])) continue;
 
-				$isHome = $page->id === $this->wire('config')->rootPageID;
-				$pageSettings = $this->pageSitemapSettings($page);
-				$priority = $isHome ? $s['homepage_priority'] : ($pageSettings['priority'] ?? $s['default_priority']);
-				$changefreq = $isHome ? $s['homepage_changefreq'] : ($pageSettings['changefreq'] ?? $s['default_changefreq']);
+			$isHome = $page->id === $this->wire('config')->rootPageID;
+			$pageSettings = $this->pageSitemapSettings($page);
+			$priority = $isHome ? $s['homepage_priority'] : ($pageSettings['priority'] ?? $s['default_priority']);
+			$changefreq = $isHome ? $s['homepage_changefreq'] : ($pageSettings['changefreq'] ?? $s['default_changefreq']);
 
-				$entry = [
-					'loc'        => $pageUrl,
-					'lastmod'    => $page->modified ? date((string)$s['lastmod_format'], $page->modified) : null,
-					'changefreq' => $changefreq,
-					'priority'   => number_format((float)$priority, 1),
-					'template'   => $page->template->name,
-				];
-				if ($s['include_images']) $entry['images'] = $this->collectPageImages($page);
-				if ($s['multilang_hreflang']) $entry['hreflang'] = $this->collectHreflang($page);
-				$urls[] = $entry;
+			$entry = [
+				'loc'        => $pageUrl,
+				'lastmod'    => $page->modified ? date((string)$s['lastmod_format'], $page->modified) : null,
+				'changefreq' => $changefreq,
+				'priority'   => number_format((float)$priority, 1),
+				'template'   => $page->template->name,
+			];
+			if ($s['include_images']) $entry['images'] = $this->collectPageImages($page);
+			if ($s['multilang_hreflang']) $entry['hreflang'] = $this->collectHreflang($page);
+			$urls[] = $entry;
 
-				if ($page->template->urlSegments || $page->template->allowPageNum) {
-					foreach ((array)$this->ichiban->collectSitemapUrlSegments($page) as $segment) {
-						$segmentEntry = $this->buildUrlSegmentEntry($pageUrl, $entry, $segment);
-						if (!$segmentEntry) continue;
-						if ($this->matchesExcludePattern($segmentEntry['loc'], (string)$s['exclude_url_patterns'])) continue;
-						$urls[] = $segmentEntry;
-					}
+			if ($page->template->urlSegments || $page->template->allowPageNum) {
+				foreach ((array)$this->ichiban->collectSitemapUrlSegments($page) as $segment) {
+					$segmentEntry = $this->buildUrlSegmentEntry($pageUrl, $entry, $segment);
+					if (!$segmentEntry) continue;
+					if ($this->matchesExcludePattern($segmentEntry['loc'], (string)$s['exclude_url_patterns'])) continue;
+					$urls[] = $segmentEntry;
 				}
 			}
-
-			$count = $chunk->count();
-			$chunk->resetTrackChanges();
-			unset($chunk);
-			$this->wire('pages')->uncacheAll();
-			if ($count < $pageSize) break;
-			$start += $pageSize;
 		}
-
-		foreach ($this->customUrls((string)$s['custom_urls']) as $custom) {
-			$urls[] = [
-				'loc'        => $custom['loc'],
-				'lastmod'    => $custom['lastmod'] ?? null,
-				'changefreq' => $custom['changefreq'] ?? $s['default_changefreq'],
-				'priority'   => number_format((float)($custom['priority'] ?? $s['default_priority']), 1),
-				'template'   => 'custom',
-			];
-		}
-
-		$unique = [];
-		foreach ($urls as $entry) $unique[(string)$entry['loc']] = $entry;
-		return array_values($unique);
+		$chunk->resetTrackChanges();
+		unset($chunk);
+		$this->wire('pages')->uncacheAll();
+		return $urls;
 	}
 
 	protected function buildUrlSegmentEntry(string $pageUrl, array $pageEntry, mixed $segment): ?array {
@@ -488,6 +477,7 @@ class IchibanSitemap {
 		return [
 			'last_generated' => $this->wire('cache')->get('Ichiban_sitemap_last_generated'),
 			'needs_regen' => $this->wire('cache')->get('Ichiban_sitemap_needs_regen'),
+			'generation' => $this->getGeneration(),
 			'is_locked' => $this->isLocked(),
 			'files' => $fileList,
 			'file_count' => count($fileList),
@@ -500,7 +490,7 @@ class IchibanSitemap {
 			'auto_regenerate' => $autoRegenerate,
 			'regenerate_interval' => $regenerateInterval,
 			'lazy_cron_installed' => $lazyCronInstalled,
-			'cron_method' => $autoRegenerate && $lazyCronInstalled ? ($this->_cronMethod ?: $this->cronMethodForInterval($regenerateInterval)) : '',
+			'cron_method' => $autoRegenerate && $lazyCronInstalled ? 'everyMinute' : '',
 		];
 	}
 
@@ -519,21 +509,12 @@ class IchibanSitemap {
 	}
 
 	protected function isLocked(): bool {
-		$file = $this->getLockPath();
-		if (!file_exists($file)) return false;
-		if (time() - filemtime($file) > 600) {
-			@unlink($file);
-			return false;
-		}
-		return true;
-	}
-
-	protected function lock(): void {
-		file_put_contents($this->getLockPath(), (string)time());
-	}
-
-	protected function unlock(): void {
-		@unlink($this->getLockPath());
+		$handle = fopen($this->getLockPath() . '.guard', 'c+');
+		if (!$handle) return true;
+		$free = flock($handle, LOCK_EX | LOCK_NB);
+		if ($free) flock($handle, LOCK_UN);
+		fclose($handle);
+		return !$free;
 	}
 
 	protected function wire(string $name): mixed {

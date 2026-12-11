@@ -1739,19 +1739,24 @@ class ProcessIchiban extends Process {
 		$post = $this->wire('input')->post;
 		$action = (string)$post->text('action');
 
-		if ($action === 'generate') {
+		if ($action === 'generate' || $action === 'generation_step') {
 			$this->wire('session')->CSRF->validate();
 			try {
-				$result = $sitemap->generate(true);
+				$result = $action === 'generate' ? $sitemap->startGeneration()
+					: $sitemap->runGenerationBatch((string)$post->text('job_id'));
 				if (isset($result['error'])) {
 					$this->wire('session')->warning($result['error']);
-				} else {
+				} elseif (($result['status'] ?? '') === 'running') {
+					$this->wire('session')->redirect($this->adminUrl('sitemap/') . '?sitemap_job=' . rawurlencode($result['id']));
+					return '';
+				} elseif (($result['status'] ?? '') === 'complete') {
 					$this->wire('session')->message(sprintf(__('Generated %d sitemap file(s), %s URLs in %.2fs.'), (int)$result['files'], number_format((int)$result['urls']), (float)$result['time']));
 				}
 			} catch (\Throwable $e) {
 				$this->wire('session')->error(__('Sitemap generation failed: ') . $e->getMessage());
 			}
 			$this->wire('session')->redirect($this->adminUrl('sitemap/'));
+			return '';
 		}
 
 		if ($action === 'delete_files') {
@@ -1776,6 +1781,20 @@ class ProcessIchiban extends Process {
 			$this->wire('session')->redirect($this->adminUrl('sitemap/'));
 		}
 
+		$jobId = (string)$this->wire('input')->get('sitemap_job');
+		$job = $sitemap->getGeneration();
+		if ($jobId !== '' && ($job['id'] ?? '') === $jobId && ($job['status'] ?? '') === 'running') {
+			$id = $this->wire('sanitizer')->entities($jobId);
+			$csrf = $this->wire('session')->CSRF->renderInput();
+			$progress = min(99, (int)round(100 * $job['processed'] / max(1, $job['total'])));
+			return $this->renderAdminNav('sitemap') . "<div class='ichiban-cleanup'><h2>" . __('Generating sitemap') . "</h2>"
+				. '<p>' . sprintf(__('%1$d of %2$d pages processed.'), (int)$job['processed'], (int)$job['total']) . '</p>'
+				. "<progress max='100' value='{$progress}' style='width:100%'>{$progress}%</progress>"
+				. '<p>' . __('Generation runs in short, resumable batches. Existing sitemap files remain available until the new files are ready.') . '</p>'
+				. "<form method='post' id='ichiban-sitemap-step'>{$csrf}<input type='hidden' name='action' value='generation_step'>"
+				. "<input type='hidden' name='job_id' value='{$id}'><button class='uk-button uk-button-primary'>" . __('Continue generation') . '</button></form>'
+				. "<script>window.setTimeout(function(){document.getElementById('ichiban-sitemap-step').requestSubmit();},250);</script></div>";
+		}
 		return $this->renderAdminNav('sitemap') . $this->renderSitemapDashboard($sitemap);
 	}
 
@@ -1807,6 +1826,14 @@ class ProcessIchiban extends Process {
 			. "<div><strong>" . __('Last generated') . "</strong><span>{$last}</span></div>"
 			. "<div><strong>" . __('Directory') . "</strong><span><code>" . $san->entities($status['dir']) . "</code></span></div>"
 			. "<div><strong>" . __('Auto regeneration') . "</strong><span>" . $this->renderSitemapCronStatus($status) . "</span></div></div>\n";
+		$generation = $status['generation'] ?? [];
+		if (($generation['status'] ?? '') === 'running') {
+			$resume = $this->adminUrl('sitemap/') . '?sitemap_job=' . rawurlencode($generation['id']);
+			$out .= "<div class='uk-alert uk-alert-primary'><p>" . sprintf(__('Generation in progress: %1$d of %2$d pages processed.'), (int)$generation['processed'], (int)$generation['total'])
+				. "</p><a href='" . $san->entities($resume) . "'>" . __('Continue generation') . "</a></div>";
+		} elseif (($generation['status'] ?? '') === 'failed') {
+			$out .= "<div class='uk-alert uk-alert-danger'>" . __('Last generation failed: ') . $san->entities((string)($generation['error'] ?? '')) . "</div>";
+		}
 
 		if (!empty($status['auto_regenerate']) && empty($status['lazy_cron_installed'])) {
 			$out .= "<div class='uk-alert uk-alert-warning'>" . __('Sitemap auto-regeneration is enabled, but LazyCron is not installed. Install the core LazyCron module or use Generate Now manually.') . "</div>\n";

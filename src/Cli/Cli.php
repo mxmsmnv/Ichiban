@@ -35,6 +35,7 @@ class IchibanCli {
 			'ichiban-no-rebuild',
 			'ichiban-audit-rebuild',
 			'ichiban-sitemap-generate',
+			'ichiban-sitemap-maintain',
 			'ichiban-sitemap-status',
 			'ichiban-sitemap-delete',
 			'ichiban-robots',
@@ -109,6 +110,13 @@ class IchibanCli {
 				'description' => 'Force-generate sitemap.xml and template sitemap files using current sitemap settings.',
 				'options' => ['--ichiban-format=json'],
 				'examples' => ["{$root} --ichiban-sitemap-generate"],
+			],
+			'sitemap-maintain' => [
+				'title' => 'Maintain sitemap when changed or due',
+				'usage' => "{$root} --ichiban-sitemap-maintain [--ichiban-format=json]",
+				'description' => 'Resume unfinished generation or rebuild changed/due sitemap data. Skip when current or disabled; safe for server cron.',
+				'write' => true,
+				'examples' => ["{$root} --ichiban-sitemap-maintain --ichiban-format=json"],
 			],
 			'indexing-queue' => [
 				'title' => 'Process the indexing queue configured in Ichiban Settings',
@@ -207,6 +215,10 @@ class IchibanCli {
 		}
 		if (array_key_exists('ichiban-indexing', $options)) return $this->indexing($options);
 		if (array_key_exists('ichiban-sitemap-generate', $options)) return $this->sitemapGenerate();
+		if (array_key_exists('ichiban-sitemap-maintain', $options)) {
+			$result = $this->ichiban->getSitemap()->maintain();
+			return ['ok' => !isset($result['error']), 'result' => $result];
+		}
 		if (array_key_exists('ichiban-sitemap-status', $options)) return $this->sitemapStatus();
 		if (array_key_exists('ichiban-sitemap-delete', $options)) return $this->sitemapDelete(!empty($options['ichiban-force']));
 		if (array_key_exists('ichiban-robots', $options)) return $this->ichiban->renderRobotsTxt();
